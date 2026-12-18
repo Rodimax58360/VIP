@@ -1,0 +1,1361 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Успей на автобус!</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+  body {
+    background: radial-gradient(ellipse at center, #1e293b 0%, #020617 100%);
+    font-family: 'Segoe UI', sans-serif;
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+  h1 { color: #fbbf24; text-shadow: 0 0 20px rgba(251,191,36,0.5), 2px 2px 4px #000; margin-bottom: 10px; font-size: 30px; letter-spacing: 2px; }
+  #hud { display: flex; gap: 12px; margin-bottom: 10px; color: #fff; font-weight: bold; font-size: 15px; flex-wrap: wrap; justify-content: center; }
+  .stat { background: rgba(15, 23, 42, 0.8); padding: 6px 14px; border-radius: 8px; border: 1px solid #334155; }
+  .stat span { color: #fbbf24; }
+  #game { border: 3px solid #fbbf24; border-radius: 12px; box-shadow: 0 0 40px rgba(251,191,36,0.3); cursor: crosshair; }
+  #info { margin-top: 10px; color: #cbd5e1; font-size: 13px; text-align: center; max-width: 900px; }
+  #restart { margin-top: 12px; padding: 12px 30px; font-size: 16px; background: linear-gradient(135deg, #fbbf24, #f59e0b); color: #000; border: none; border-radius: 10px; cursor: pointer; font-weight: bold; display: none; box-shadow: 0 4px 15px rgba(251,191,36,0.4); }
+  #restart:hover { transform: scale(1.05); }
+</style>
+</head>
+<body>
+
+<h1>🚌 УСПЕЙ НА АВТОБУС</h1>
+<div id="hud">
+  <div class="stat">⏱ <span id="time">6.5</span>с</div>
+  <div class="stat">👆 <span id="taps">0</span></div>
+  <div class="stat">⚡ <span id="speed">0</span>/с</div>
+  <div class="stat">🎯 Цель: <span id="target">10</span>/с</div>
+  <div class="stat">🏆 Рекорд: <span id="record">0</span>%</div>
+</div>
+
+<canvas id="game" width="900" height="400"></canvas>
+<div id="info">💡 Тапай ЛКМ быстро! Нужно ~10 тапов/сек. 💧 Лужи замедляют.</div>
+<button id="restart" onclick="resetGame()">🔄 Играть снова</button>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const elTime = document.getElementById('time');
+const elTaps = document.getElementById('taps');
+const elSpeed = document.getElementById('speed');
+const elTarget = document.getElementById('target');
+const elRecord = document.getElementById('record');
+const btnRestart = document.getElementById('restart');
+
+let audioCtx = null;
+function initAudio() { if (!audioCtx) try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} }
+function playTap() {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination);
+  o.frequency.value = 600 + Math.random() * 200; o.type = 'square';
+  g.gain.setValueAtTime(0.05, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.05);
+  o.start(); o.stop(audioCtx.currentTime + 0.05);
+}
+function playShoot() {
+  if (!audioCtx) return;
+  const bs = audioCtx.sampleRate * 0.3, b = audioCtx.createBuffer(1, bs, audioCtx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < bs; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bs, 2);
+  const s = audioCtx.createBufferSource(); s.buffer = b;
+  const g = audioCtx.createGain(); g.gain.value = 0.4;
+  s.connect(g); g.connect(audioCtx.destination); s.start();
+}
+function playExplosion() {
+  if (!audioCtx) return;
+  const bs = audioCtx.sampleRate * 1.5, b = audioCtx.createBuffer(1, bs, audioCtx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < bs; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bs, 1.2);
+  const s = audioCtx.createBufferSource(); s.buffer = b;
+  const g = audioCtx.createGain(); g.gain.value = 0.6;
+  const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500;
+  s.connect(f); f.connect(g); g.connect(audioCtx.destination); s.start();
+}
+function playSiren() {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination); o.type = 'sawtooth';
+  const now = audioCtx.currentTime;
+  for (let i = 0; i < 10; i++) {
+    o.frequency.setValueAtTime(500, now + i * 0.3);
+    o.frequency.linearRampToValueAtTime(900, now + i * 0.3 + 0.15);
+    o.frequency.linearRampToValueAtTime(500, now + i * 0.3 + 0.3);
+  }
+  g.gain.setValueAtTime(0.1, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 3);
+  o.start(); o.stop(now + 3);
+}
+function playWin() {
+  if (!audioCtx) return;
+  [523, 659, 784, 1047].forEach((f, i) => {
+    setTimeout(() => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.connect(g); g.connect(audioCtx.destination); o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0.1, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+      o.start(); o.stop(audioCtx.currentTime + 0.3);
+    }, i * 150);
+  });
+}
+function playWolf() {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination); o.type = 'sawtooth';
+  const now = audioCtx.currentTime;
+  o.frequency.setValueAtTime(150, now);
+  o.frequency.linearRampToValueAtTime(400, now + 0.5);
+  o.frequency.linearRampToValueAtTime(200, now + 1.5);
+  g.gain.setValueAtTime(0.15, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+  o.start(); o.stop(now + 1.5);
+}
+function playThunder() {
+  if (!audioCtx) return;
+  const bs = audioCtx.sampleRate * 1.2, b = audioCtx.createBuffer(1, bs, audioCtx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < bs; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bs, 0.8);
+  const s = audioCtx.createBufferSource(); s.buffer = b;
+  const g = audioCtx.createGain(); g.gain.value = 0.5;
+  const f = audioCtx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 300;
+  s.connect(f); f.connect(g); g.connect(audioCtx.destination); s.start();
+}
+function playBark() {
+  if (!audioCtx) return;
+  for (let i = 0; i < 5; i++) {
+    setTimeout(() => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.connect(g); g.connect(audioCtx.destination); o.type = 'square';
+      o.frequency.value = 200 + Math.random() * 100;
+      g.gain.setValueAtTime(0.15, audioCtx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.15);
+      o.start(); o.stop(audioCtx.currentTime + 0.15);
+    }, i * 200);
+  }
+}
+function playEngine() {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination); o.type = 'sawtooth';
+  o.frequency.value = 80;
+  g.gain.setValueAtTime(0.08, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 2);
+  o.start(); o.stop(audioCtx.currentTime + 2);
+}
+function playScream() {
+  if (!audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.connect(g); g.connect(audioCtx.destination); o.type = 'sawtooth';
+  const now = audioCtx.currentTime;
+  o.frequency.setValueAtTime(800, now);
+  o.frequency.linearRampToValueAtTime(400, now + 1.5);
+  g.gain.setValueAtTime(0.12, now);
+  g.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
+  o.start(); o.stop(now + 1.5);
+}
+
+const BASE_TIME = 6.5, BASE_FINISH = 820, START_X = 60;
+const TAP_IMPULSE = 1.1, MAX_SPEED = 14, SPEED_DECAY = 0.92;
+const PUDDLE_SLOW_TIME = 70, PUDDLE_SPAWN_CHANCE = 0.015, REQUIRED_TPS = 10;
+
+const SCENES = { KILLER: 0, SHAHED: 1, RARE: 2, MANIAC_CAR: 3, OMON: 4, WOLVES: 5, CHASE: 6, PIT: 7, DOGS: 8, LIGHTNING: 9 };
+
+let state = {}, gameStarted = false;
+
+function resetGame() {
+  state = {
+    playerX: START_X, playerY: 290, speed: 0, taps: 0,
+    startTime: performance.now(), tapTimes: [],
+    running: true, won: false, lost: false,
+    carX: W + 200, carSpeed: 10, carArrived: false,
+    sceneTimer: 0, boardTimer: 0, busDoorOpen: 0,
+    playerInBus: false, playerScale: 1, legPhase: 0,
+    puddles: [], inPuddle: 0, shake: 0,
+    particles: [], footprints: [], tapFlash: 0,
+    currentScene: -1, sceneData: {}, sceneEnded: false, rareState: null
+  };
+  btnRestart.style.display = 'none';
+  gameStarted = false;
+}
+
+let record = parseInt(localStorage.getItem('busRecord7') || '0');
+elRecord.textContent = record;
+
+canvas.addEventListener('mousedown', (e) => {
+  initAudio();
+  if (!gameStarted) { gameStarted = true; state.startTime = performance.now(); state.running = true; return; }
+  if (state.lost && state.currentScene === SCENES.RARE && state.rareState) { handleRareClick(); return; }
+  if (!state.running || state.won || state.lost) return;
+  state.taps++;
+  state.tapTimes.push(performance.now());
+  state.speed = Math.min(state.speed + TAP_IMPULSE, MAX_SPEED);
+  state.tapFlash = 5;
+  for (let i = 0; i < 2; i++) state.particles.push({ x: state.playerX - 5 + Math.random() * 10, y: state.playerY + 38, vx: -Math.random() * 2 - 1, vy: -Math.random() * 2, life: 20, size: 1 + Math.random() * 2 });
+  if (state.speed > 2) state.footprints.push({ x: state.playerX, y: state.playerY + 40, life: 180, alpha: 0.4 });
+  playTap();
+});
+
+function drawPlayer(x, y, scale = 1, dead = false, fallAngle = 0, fallY = 0, screaming = false, wavingArms = false) {
+  ctx.save();
+  ctx.translate(x, y + fallY);
+  ctx.scale(scale, scale);
+  ctx.rotate(fallAngle);
+  const running = state.speed > 0.5 && !dead;
+  const legSwing = running ? Math.sin(state.legPhase) * 10 : 0;
+  const armSwing = running ? Math.sin(state.legPhase) * 8 : 0;
+  const bodyBob = running ? Math.abs(Math.sin(state.legPhase)) * 2 : 0;
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath(); ctx.ellipse(0, 42, 15, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1e3a8a';
+  ctx.fillRect(-8, 15 - bodyBob, 7, 22 + legSwing);
+  ctx.fillRect(1, 15 - bodyBob, 7, 22 - legSwing);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(-10, 35 - bodyBob + Math.max(0, legSwing), 11, 5);
+  ctx.fillRect(-1, 35 - bodyBob - Math.min(0, legSwing), 11, 5);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(-13, -5 - bodyBob, 26, 22);
+  ctx.fillStyle = '#7f1d1d';
+  ctx.fillRect(-1, -5 - bodyBob, 2, 22);
+  ctx.fillStyle = '#16a34a';
+  ctx.fillRect(-17, -2 - bodyBob, 6, 18);
+  ctx.fillStyle = '#dc2626';
+  if (wavingArms) {
+    const wave = Math.sin(performance.now() / 50) * 0.5;
+    ctx.save();
+    ctx.translate(-16, 0 - bodyBob);
+    ctx.rotate(-Math.PI / 2 + wave);
+    ctx.fillRect(0, 0, 5, 16);
+    ctx.fillStyle = '#fcd5b5';
+    ctx.fillRect(0, 14, 5, 4);
+    ctx.restore();
+    ctx.save();
+    ctx.translate(11, 0 - bodyBob);
+    ctx.rotate(-Math.PI / 2 - wave);
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(0, 0, 5, 16);
+    ctx.fillStyle = '#fcd5b5';
+    ctx.fillRect(0, 14, 5, 4);
+    ctx.restore();
+  } else {
+    ctx.fillRect(-16, 0 - bodyBob - armSwing, 5, 16);
+    ctx.fillRect(11, 0 - bodyBob + armSwing, 5, 16);
+    ctx.fillStyle = '#fcd5b5';
+    ctx.fillRect(-16, 14 - bodyBob - armSwing, 5, 4);
+    ctx.fillRect(11, 14 - bodyBob + armSwing, 5, 4);
+  }
+  ctx.fillStyle = '#fcd5b5';
+  ctx.beginPath(); ctx.arc(0, -15 - bodyBob, 11, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#1e40af';
+  ctx.beginPath(); ctx.arc(0, -18 - bodyBob, 11, Math.PI, 0); ctx.fill();
+  ctx.fillRect(-11, -18 - bodyBob, 22, 4);
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.arc(0, -28 - bodyBob, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(-11, -7 - bodyBob, 22, 4);
+  if (screaming) {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(-4, -15 - bodyBob, 3, 0, Math.PI * 2); ctx.arc(4, -15 - bodyBob, 3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.arc(-4, -15 - bodyBob, 1.5, 0, Math.PI * 2); ctx.arc(4, -15 - bodyBob, 1.5, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#000';
+    ctx.beginPath(); ctx.ellipse(0, -8 - bodyBob, 3, 4, 0, 0, Math.PI * 2); ctx.fill();
+  } else if (dead || fallAngle > 0.3) {
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-6, -17 - bodyBob); ctx.lineTo(-2, -13 - bodyBob);
+    ctx.moveTo(-2, -17 - bodyBob); ctx.lineTo(-6, -13 - bodyBob);
+    ctx.moveTo(2, -17 - bodyBob); ctx.lineTo(6, -13 - bodyBob);
+    ctx.moveTo(6, -17 - bodyBob); ctx.lineTo(2, -13 - bodyBob);
+    ctx.stroke();
+    ctx.fillStyle = '#dc2626';
+    ctx.fillRect(-2, -8 - bodyBob, 4, 3);
+  } else {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(-5, -16 - bodyBob, 2, 3);
+    ctx.fillRect(3, -16 - bodyBob, 2, 3);
+    if (state.speed > 5) { ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, -9 - bodyBob, 2, 0, Math.PI); ctx.stroke(); }
+    else ctx.fillRect(-2, -9 - bodyBob, 4, 1);
+  }
+  ctx.restore();
+}
+
+function drawKiller(x, y, hasGun = true, hasShovel = false, armAngle = 0) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.beginPath(); ctx.ellipse(0, 45, 22, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#0a0a0a';
+  ctx.fillRect(-10, 20, 8, 25); ctx.fillRect(2, 20, 8, 25);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-12, 43, 12, 5); ctx.fillRect(0, 43, 12, 5);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(-16, -10, 32, 32);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-16, -10, 32, 5);
+  ctx.fillStyle = '#d4a574';
+  ctx.beginPath(); ctx.arc(0, -20, 10, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-13, -32, 26, 4); ctx.fillRect(-9, -40, 18, 10);
+  ctx.fillStyle = '#7f1d1d';
+  ctx.fillRect(-9, -33, 18, 2);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(-6, -22, 4, 3); ctx.fillRect(2, -22, 4, 3);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(-5, -22, 2, 2); ctx.fillRect(3, -22, 2, 2);
+  ctx.strokeStyle = '#000'; ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(-7, -24); ctx.lineTo(-2, -23);
+  ctx.moveTo(2, -23); ctx.lineTo(7, -24);
+  ctx.stroke();
+  ctx.save();
+  ctx.translate(12, -5); ctx.rotate(armAngle);
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(0, 0, 6, 18);
+  ctx.fillStyle = '#d4a574';
+  ctx.fillRect(0, 16, 6, 4);
+  if (hasGun) {
+    ctx.fillStyle = '#2a2a2a';
+    ctx.fillRect(2, 18, 14, 5); ctx.fillRect(6, 22, 4, 7);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(15, 19, 2, 3);
+    if (state.sceneData.gunFlash > 0) {
+      const f = state.sceneData.gunFlash / 10;
+      ctx.fillStyle = `rgba(255, 240, 150, ${f})`;
+      ctx.beginPath(); ctx.arc(18, 20, 20 * f, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  if (hasShovel) {
+    ctx.fillStyle = '#8b4513';
+    ctx.fillRect(2, 18, 3, 38);
+    ctx.fillStyle = '#4b5563';
+    ctx.fillRect(-4, 52, 15, 10);
+    ctx.fillStyle = '#6b7280';
+    ctx.fillRect(-2, 58, 11, 4);
+  }
+  ctx.restore();
+  ctx.fillStyle = '#1a1a1a';
+  ctx.fillRect(-18, -5, 6, 18);
+  ctx.fillStyle = '#d4a574';
+  ctx.fillRect(-18, 11, 6, 4);
+  ctx.restore();
+}
+
+function drawBus(x, y, doorOpen = 0, leaving = false) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath(); ctx.ellipse(60, 75, 80, 8, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillRect(0, 0, 130, 65);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 30, 130, 5);
+  ctx.fillStyle = '#60a5fa';
+  for (let i = 0; i < 4; i++) ctx.fillRect(10 + i * 28, 8, 20, 18);
+  ctx.fillRect(115, 8, 12, 18);
+  ctx.fillStyle = doorOpen > 0.5 ? '#1f2937' : '#fbbf24';
+  ctx.fillRect(45, 15, 22, 45);
+  ctx.strokeStyle = '#000';
+  ctx.strokeRect(45, 15, 22, 45);
+  ctx.fillStyle = '#1f2937';
+  ctx.beginPath(); ctx.arc(25, 68, 10, 0, Math.PI * 2); ctx.arc(105, 68, 10, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(35, 40, 50, 10);
+  ctx.fillStyle = '#000';
+  ctx.font = 'bold 8px Arial'; ctx.textAlign = 'left';
+  ctx.fillText('ШКОЛЬНЫЙ', 37, 48);
+  if (leaving) {
+    ctx.fillStyle = 'rgba(100,100,100,0.6)';
+    for (let i = 0; i < 5; i++) {
+      ctx.beginPath(); ctx.arc(-10 - i * 10, 65 + Math.sin(i + performance.now() / 100) * 3, 6 + i, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.fillStyle = '#fff';
+  ctx.beginPath(); ctx.ellipse(65, -2, 60, 4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+function drawCar(x, y, doorOpen = 0, color = '#0f172a') {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.beginPath(); ctx.ellipse(50, 42, 55, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 15, 100, 22); ctx.fillRect(15, 0, 70, 18);
+  ctx.fillStyle = '#1e3a8a';
+  ctx.fillRect(20, 3, 25, 13); ctx.fillRect(50, 3, 30, 13);
+  if (doorOpen > 0) {
+    ctx.fillStyle = '#000';
+    ctx.fillRect(35 - doorOpen * 18, 5, 22 * doorOpen, 30);
+  }
+  ctx.fillStyle = '#fef3c7';
+  ctx.fillRect(95, 20, 5, 6);
+  ctx.fillStyle = '#ef4444';
+  ctx.fillRect(0, 20, 4, 6);
+  ctx.fillStyle = '#000';
+  ctx.beginPath(); ctx.arc(22, 38, 8, 0, Math.PI * 2); ctx.arc(78, 38, 8, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+let bgOffset = 0;
+function drawBackground() {
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, 220);
+  skyGrad.addColorStop(0, '#334155'); skyGrad.addColorStop(1, '#94a3b8');
+  ctx.fillStyle = skyGrad; ctx.fillRect(0, 0, W, 220);
+  ctx.fillStyle = '#f1f5f9';
+  ctx.beginPath(); ctx.arc(W - 100, 60, 25, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#475569';
+  ctx.beginPath(); ctx.moveTo(0, 180);
+  for (let i = 0; i <= 10; i++) ctx.lineTo(i * 100 - (bgOffset * 0.1) % 100, 180 - (i % 2 === 0 ? 40 : 20));
+  ctx.lineTo(W, 220); ctx.lineTo(0, 220); ctx.closePath(); ctx.fill();
+  const snowGrad = ctx.createLinearGradient(0, 220, 0, 320);
+  snowGrad.addColorStop(0, '#f8fafc'); snowGrad.addColorStop(1, '#cbd5e1');
+  ctx.fillStyle = snowGrad; ctx.fillRect(0, 220, W, 100);
+  for (let i = 0; i < 6; i++) {
+    const tx = (i * 170 - bgOffset * 0.7) % (W + 200) - 100;
+    ctx.fillStyle = '#3f2817'; ctx.fillRect(tx - 3, 250, 6, 25);
+    ctx.fillStyle = '#14532d';
+    ctx.beginPath(); ctx.moveTo(tx, 200); ctx.lineTo(tx - 22, 250); ctx.lineTo(tx + 22, 250); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.moveTo(tx, 200); ctx.lineTo(tx - 8, 215); ctx.lineTo(tx + 8, 215); ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = '#64748b'; ctx.fillRect(0, 320, W, 30);
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 318, W, 4);
+  const roadGrad = ctx.createLinearGradient(0, 350, 0, 400);
+  roadGrad.addColorStop(0, '#1e293b'); roadGrad.addColorStop(1, '#0f172a');
+  ctx.fillStyle = roadGrad; ctx.fillRect(0, 350, W, 50);
+  ctx.fillStyle = '#fbbf24';
+  for (let i = 0; i < W + 40; i += 40) ctx.fillRect((i - bgOffset * 2) % 40, 373, 20, 4);
+  ctx.fillStyle = 'rgba(255,255,255,0.8)';
+  for (let i = 0; i < 60; i++) {
+    const sx = (i * 73 + performance.now() / 20 + i * 17) % W;
+    const sy = (i * 47 + performance.now() / 15 + i * 11) % H;
+    ctx.fillRect(sx, sy, (i % 3) + 1, (i % 3) + 1);
+  }
+}
+
+function drawPuddle(p) {
+  ctx.fillStyle = 'rgba(59, 130, 246, 0.5)';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y, p.w, p.h, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(30, 64, 175, 0.8)'; ctx.lineWidth = 1.5; ctx.stroke();
+}
+
+function chooseScene() {
+  if (Math.random() < 0.30) return SCENES.RARE;
+  const others = [0, 1, 3, 4, 5, 6, 7, 8, 9];
+  return others[Math.floor(Math.random() * others.length)];
+}
+
+function initScene(sceneId) {
+  state.currentScene = sceneId;
+  state.sceneTimer = 0;
+  state.sceneEnded = false;
+  state.sceneData = {
+    killerX: 0, killerY: 0, killerDoorOpen: 0, gunFlash: 0,
+    bloodDrops: [], snowParticles: [], playerFallAngle: 0, playerFallY: 0,
+    snowMound: 0, buryPhase: 0,
+    shahedX: W + 100, shahedY: -100, shahedAngle: 0,
+    explosionPhase: 0, fireParticles: [], ashParticles: [],
+    carX: W + 100, carSpeed: 15,
+    wolves: [], dogs: [], chaseCars: [],
+    pitSize: 0, playerPitFallY: 0,
+    omonX: W + 100, omonVanX: W + 200,
+    lightningAlpha: 0, lightningX: 0, lightningStrike: false
+  };
+  if (sceneId === SCENES.WOLVES) {
+    for (let i = 0; i < 4; i++) state.sceneData.wolves.push({ x: -50 - i * 80, y: 290 + Math.random() * 20, speed: 2 + Math.random() });
+    playWolf();
+  } else if (sceneId === SCENES.DOGS) {
+    for (let i = 0; i < 6; i++) state.sceneData.dogs.push({ x: -30 - i * 60, y: 300 + Math.random() * 15, speed: 2.5 + Math.random() });
+    playBark();
+  } else if (sceneId === SCENES.CHASE) {
+    for (let i = 0; i < 3; i++) state.sceneData.chaseCars.push({ x: W + 100 + i * 150, y: 330, speed: 12 + i * 2, color: ['#7f1d1d', '#1e3a8a', '#064e3b'][i] });
+    playEngine();
+  } else if (sceneId === SCENES.SHAHED) {
+    playSiren();
+  } else if (sceneId === SCENES.PIT) {
+    playScream();
+  }
+}
+
+function initRareScene() {
+  state.rareState = {
+    phase: 0, phaseTimer: 0, busX: BASE_FINISH - 40, playerRunX: state.playerX,
+    obstacles: [], nextObstacleAt: 100, playerJumpY: 0, playerJumpVel: 0,
+    isJumping: false, isDodging: false, dodgeTimer: 0, hasGun: false,
+    enemies: [], bullets: [], enemyBullets: [], playerHP: 3,
+    enemiesKilled: 0, survived: false, message: '', messageTimer: 0, shake: 0, explosions: []
+  };
+}
+function handleRareClick() {
+  const r = state.rareState; if (!r) return;
+  if (r.phase === 1) {
+    if (!r.isJumping) { r.isJumping = true; r.playerJumpVel = -12; }
+    r.isDodging = true; r.dodgeTimer = 20;
+  } else if (r.phase === 2 && r.hasGun) {
+    r.bullets.push({ x: r.playerRunX + 20, y: 290, vx: 15, life: 60 });
+    playShoot();
+  }
+}
+function updateRareScene() {
+  const r = state.rareState; if (!r) return;
+  r.phaseTimer++;
+  if (r.phase === 0) {
+    r.busX += 5;
+    if (r.phaseTimer > 120) { r.phase = 1; r.phaseTimer = 0; r.message = '🚌 АВТОБУС УЕХАЛ! БЕГИ!'; r.messageTimer = 120; }
+  } else if (r.phase === 1) {
+    r.playerRunX += 4; bgOffset += 4;
+    if (r.isJumping) { r.playerJumpY += r.playerJumpVel; r.playerJumpVel += 0.8; if (r.playerJumpY >= 0) { r.playerJumpY = 0; r.isJumping = false; r.playerJumpVel = 0; } }
+    if (r.isDodging) { r.dodgeTimer--; if (r.dodgeTimer <= 0) r.isDodging = false; }
+    r.nextObstacleAt--;
+    if (r.nextObstacleAt <= 0) {
+      const type = Math.random();
+      if (type < 0.3) r.obstacles.push({ type: 'pit', x: r.playerRunX + W, y: 335, w: 50, h: 15 });
+      else if (type < 0.6) r.obstacles.push({ type: 'drone', x: r.playerRunX + W, y: 250, w: 40, h: 30, active: true });
+      else r.obstacles.push({ type: 'maniac', x: r.playerRunX + W, y: 290, w: 80, h: 50, gunStolen: false, passed: false });
+      r.nextObstacleAt = 80 + Math.random() * 60;
+    }
+    for (const ob of r.obstacles) {
+      if (ob.type === 'drone' && ob.active) {
+        ob.y += 2;
+        if (ob.y > 320 && Math.abs(ob.x - r.playerRunX) < 30 && !r.isDodging && !r.isJumping) {
+          r.playerHP--; ob.active = false; r.shake = 15;
+          r.explosions.push({ x: ob.x, y: 320, size: 0 }); playExplosion();
+        }
+      } else if (ob.type === 'pit' && Math.abs(ob.x - r.playerRunX) < 30 && !r.isJumping) {
+        r.playerHP--; r.shake = 15; ob.x = -1000;
+      } else if (ob.type === 'maniac' && !ob.passed && Math.abs(ob.x - r.playerRunX) < 40) {
+        ob.passed = true; r.hasGun = true; r.message = '🔫 ПУШКА ПОЛУЧЕНА!'; r.messageTimer = 60;
+      }
+    }
+    r.obstacles = r.obstacles.filter(ob => ob.x > r.playerRunX - 200);
+    if (r.playerHP <= 0) { r.phase = 3; r.phaseTimer = 0; r.survived = false; }
+    if (r.phaseTimer > 600) {
+      r.phase = 2; r.phaseTimer = 0; r.message = '💥 ПЕРЕСТРЕЛКА!'; r.messageTimer = 90;
+      for (let i = 0; i < 5; i++) r.enemies.push({ x: r.playerRunX + 300 + i * 150, y: 290, hp: 2, shootTimer: 60 + Math.random() * 60 });
+    }
+  } else if (r.phase === 2) {
+    r.playerRunX += 2;
+    r.bullets = r.bullets.filter(b => {
+      b.x += b.vx; b.life--;
+      for (const e of r.enemies) {
+        if (e.hp > 0 && Math.abs(b.x - e.x) < 20 && Math.abs(b.y - e.y) < 30) {
+          e.hp--; if (e.hp <= 0) r.enemiesKilled++; return false;
+        }
+      }
+      return b.life > 0;
+    });
+    for (const e of r.enemies) {
+      if (e.hp <= 0) continue;
+      e.shootTimer--;
+      if (e.shootTimer <= 0) { r.enemyBullets.push({ x: e.x, y: e.y, vx: -8, life: 100 }); e.shootTimer = 80 + Math.random() * 40; }
+    }
+    r.enemyBullets = r.enemyBullets.filter(b => {
+      b.x += b.vx; b.life--;
+      if (Math.abs(b.x - r.playerRunX) < 15 && Math.abs(b.y - 290) < 30 && !r.isDodging) { r.playerHP--; r.shake = 10; return false; }
+      return b.life > 0;
+    });
+    if (r.playerHP <= 0) { r.phase = 3; r.phaseTimer = 0; r.survived = false; }
+    if (r.enemies.every(e => e.hp <= 0)) { r.phase = 3; r.phaseTimer = 0; r.survived = Math.random() < 0.01; }
+  } else if (r.phase === 3) {
+    if (r.phaseTimer > 180) state.sceneEnded = true;
+  }
+  if (r.messageTimer > 0) r.messageTimer--;
+  if (r.shake > 0) r.shake--;
+  r.explosions = r.explosions.filter(e => { e.size += 3; return e.size < 60; });
+}
+function drawRareScene() {
+  const r = state.rareState; if (!r) return;
+  if (r.phase === 0 || r.phase === 1) drawBus(r.busX, 245, 0, r.phase === 0);
+  const px = r.phase === 0 ? state.playerX : r.playerRunX;
+  const py = 290 + r.playerJumpY;
+  ctx.save();
+  if (r.isDodging) { ctx.translate(px, py + 20); ctx.scale(1, 0.5); ctx.translate(-px, -py - 20); }
+  drawPlayer(px, py, 1, false, 0, 0);
+  ctx.restore();
+  for (const ob of r.obstacles) {
+    const screenX = ob.x - r.playerRunX + state.playerX;
+    if (ob.type === 'pit') {
+      ctx.fillStyle = '#1a1a1a'; ctx.fillRect(screenX - ob.w/2, ob.y, ob.w, ob.h);
+    } else if (ob.type === 'drone' && ob.active) {
+      ctx.fillStyle = '#4b5563'; ctx.fillRect(screenX - 20, ob.y - 5, 40, 10);
+      ctx.fillStyle = '#1f2937'; ctx.fillRect(screenX - 5, ob.y - 10, 10, 5);
+      ctx.fillStyle = '#dc2626'; ctx.beginPath(); ctx.arc(screenX, ob.y, 2, 0, Math.PI * 2); ctx.fill();
+    } else if (ob.type === 'maniac') {
+      drawCar(screenX - 40, 330, 0, '#7f1d1d');
+      if (!ob.gunStolen) { ctx.fillStyle = '#2a2a2a'; ctx.fillRect(screenX, 325, 15, 4); }
+    }
+  }
+  if (r.phase === 2) {
+    for (const e of r.enemies) {
+      if (e.hp <= 0) continue;
+      drawKiller(e.x - r.playerRunX + state.playerX, e.y, true, false, -Math.PI / 4);
+    }
+    ctx.fillStyle = '#fbbf24';
+    for (const b of r.bullets) ctx.fillRect(b.x - r.playerRunX + state.playerX, b.y - 2, 8, 4);
+    ctx.fillStyle = '#dc2626';
+    for (const b of r.enemyBullets) ctx.fillRect(b.x - r.playerRunX + state.playerX, b.y - 2, 8, 4);
+  }
+  for (const e of r.explosions) {
+    ctx.fillStyle = `rgba(255, 100, 0, ${1 - e.size / 60})`;
+    ctx.beginPath(); ctx.arc(e.x, e.y, e.size, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(10, 10, 250, 60);
+  ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2; ctx.strokeRect(10, 10, 250, 60);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px Arial'; ctx.textAlign = 'left';
+  ctx.fillText(`❤️ HP: ${r.playerHP}`, 20, 30);
+  ctx.fillText(`💀 Убито: ${r.enemiesKilled}`, 20, 50);
+  if (r.hasGun) { ctx.fillStyle = '#fbbf24'; ctx.fillText('🔫 ЕСТЬ ПУШКА', 150, 30); }
+  if (r.messageTimer > 0) {
+    ctx.fillStyle = `rgba(251, 191, 36, ${Math.min(1, r.messageTimer / 30)})`;
+    ctx.font = 'bold 32px Arial'; ctx.textAlign = 'center';
+    ctx.fillText(r.message, W/2, 150);
+  }
+  if (r.phase === 3) {
+    ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillRect(W/2 - 250, 100, 500, 180);
+    if (r.survived) {
+      ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 4; ctx.strokeRect(W/2 - 250, 100, 500, 180);
+      ctx.fillStyle = '#22c55e'; ctx.font = 'bold 40px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('🎉 ВЫЖИЛ! 🎉', W/2, 155);
+      ctx.fillStyle = '#fff'; ctx.font = '16px Arial';
+      ctx.fillText('Невероятно! Шанс был 1%!', W/2, 190);
+    } else {
+      ctx.strokeStyle = '#7f1d1d'; ctx.lineWidth = 4; ctx.strokeRect(W/2 - 250, 100, 500, 180);
+      ctx.fillStyle = '#dc2626'; ctx.font = 'bold 40px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('💀 ПОГИБ 💀', W/2, 155);
+      ctx.fillStyle = '#fff'; ctx.font = '16px Arial';
+      ctx.fillText('Шанс выжить был 1%.', W/2, 190);
+    }
+  }
+}
+
+function updateScene() {
+  if (state.sceneEnded) return;
+  state.sceneTimer++;
+  const t = state.sceneTimer, sd = state.sceneData;
+  
+  if (state.currentScene === SCENES.KILLER) {
+    if (t <= 90 && state.carArrived) {
+      state.carX -= state.carSpeed;
+      if (state.carX <= state.playerX + 80) { state.carX = state.playerX + 80; state.carArrived = false; }
+    }
+    if (t > 90 && t <= 120) { sd.killerDoorOpen = Math.min(1, (t - 90) / 30); sd.killerX = state.carX + 50; sd.killerY = 290; }
+    if (t > 120 && t <= 210) {
+      const p = (t - 120) / 90;
+      sd.killerX = (state.carX + 50) + (state.playerX + 40 - (state.carX + 50)) * Math.min(1, p);
+      sd.killerY = 290;
+    }
+    if (t > 210 && t <= 270) { sd.killerX = state.playerX + 40; sd.killerY = 290; }
+    if (t > 270 && t <= 300) {
+      sd.gunFlash = 10 - (t - 270) / 3;
+      if (t === 271) {
+        playShoot();
+        for (let i = 0; i < 30; i++) sd.bloodDrops.push({ x: state.playerX, y: state.playerY - 15, vx: (Math.random() - 0.3) * 10, vy: -Math.random() * 8 - 2, life: 80, size: 2 + Math.random() * 3 });
+        state.shake = 25;
+      }
+    }
+    if (t > 300 && t <= 360) {
+      const p = (t - 300) / 60;
+      sd.playerFallAngle = p * Math.PI / 2;
+      sd.playerFallY = p * 20;
+    }
+    if (t > 360 && t <= 480) {
+      sd.buryPhase = (t - 360);
+      sd.killerX = state.playerX + 50; sd.killerY = 290;
+      sd.snowMound = Math.min(1, (t - 360) / 100);
+      if (t % 4 === 0 && t < 470) {
+        for (let i = 0; i < 3; i++) sd.snowParticles.push({ x: state.playerX + 10, y: state.playerY + 20, vx: -Math.random() * 3 - 1, vy: -Math.random() * 4 - 1, life: 30, size: 2 + Math.random() * 2 });
+      }
+    }
+    if (t > 480 && t <= 540) {
+      const p = (t - 480) / 60;
+      sd.killerX = (state.playerX + 50) + (state.carX + 50 - (state.playerX + 50)) * p;
+      sd.killerY = 290; sd.killerDoorOpen = Math.min(1, p);
+    }
+    if (t > 540) { state.carX += 14; sd.killerX = state.carX + 50; sd.killerDoorOpen = 0; }
+    if (t > 600) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.SHAHED) {
+    if (t < 180) {
+      const progress = t / 180;
+      sd.shahedX = state.playerX + 300 - progress * 300;
+      sd.shahedY = -100 + progress * 400;
+      sd.shahedAngle = Math.sin(t * 0.1) * 0.3;
+    } else if (t === 180) {
+      playExplosion();
+      state.shake = 60;
+      sd.explosionPhase = 1;
+      for (let i = 0; i < 200; i++) {
+        sd.fireParticles.push({
+          x: state.playerX + (Math.random() - 0.5) * 100,
+          y: state.playerY + (Math.random() - 0.5) * 100,
+          vx: (Math.random() - 0.5) * 30,
+          vy: (Math.random() - 0.5) * 30 - 5,
+          life: 200 + Math.random() * 100,
+          maxLife: 300,
+          size: 10 + Math.random() * 30,
+          type: 'fire'
+        });
+      }
+      for (let i = 0; i < 80; i++) {
+        sd.fireParticles.push({
+          x: state.playerX + (Math.random() - 0.5) * 200,
+          y: state.playerY + (Math.random() - 0.5) * 100,
+          vx: (Math.random() - 0.5) * 8,
+          vy: -Math.random() * 5 - 2,
+          life: 300 + Math.random() * 100,
+          maxLife: 400,
+          size: 20 + Math.random() * 40,
+          type: 'smoke'
+        });
+      }
+      for (let i = 0; i < 100; i++) {
+        sd.fireParticles.push({
+          x: state.playerX,
+          y: state.playerY,
+          vx: (Math.random() - 0.5) * 40,
+          vy: (Math.random() - 0.5) * 40,
+          life: 100 + Math.random() * 100,
+          maxLife: 200,
+          size: 2 + Math.random() * 3,
+          type: 'spark'
+        });
+      }
+      for (let i = 0; i < 40; i++) {
+        sd.ashParticles.push({
+          x: state.playerX + (Math.random() - 0.5) * 30,
+          y: state.playerY + 20 + Math.random() * 15,
+          size: 2 + Math.random() * 4,
+          shade: Math.random()
+        });
+      }
+    } else if (t < 500) {
+      for (const p of sd.fireParticles) {
+        p.x += p.vx; p.y += p.vy;
+        if (p.type === 'fire') { p.vy -= 0.3; p.vx *= 0.95; p.size *= 0.98; }
+        else if (p.type === 'smoke') { p.vy -= 0.1; p.vx *= 0.98; p.size *= 1.01; }
+        else if (p.type === 'spark') { p.vy += 0.3; p.vx *= 0.98; }
+        p.life--;
+      }
+      sd.fireParticles = sd.fireParticles.filter(p => p.life > 0);
+    }
+    if (t > 550) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.MANIAC_CAR) {
+    if (t <= 60) {
+      sd.carX -= sd.carSpeed;
+      if (sd.carX <= state.playerX + 50) {
+        sd.carX = state.playerX + 50;
+        if (t === 60) {
+          playExplosion(); state.shake = 30;
+          for (let i = 0; i < 40; i++) sd.bloodDrops.push({ x: state.playerX, y: state.playerY, vx: (Math.random() - 0.5) * 15, vy: -Math.random() * 15, life: 80, size: 2 + Math.random() * 3 });
+        }
+      }
+    } else if (t <= 120) { sd.playerFallAngle = Math.PI / 2; sd.playerFallY = 20; }
+    else if (t <= 300) sd.carX += 8;
+    if (t > 350) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.OMON) {
+    if (t < 90) {
+      sd.omonX = W + 100 - t * 3;
+      sd.omonVanX = W + 200 - t * 2.5;
+    } else if (t < 150) {
+      if (t === 90) { state.shake = 15; playSiren(); }
+      const p = (t - 90) / 60;
+      sd.playerFallAngle = p * Math.PI / 2;
+      sd.playerFallY = p * 20;
+    } else if (t < 240) {
+      const p = (t - 150) / 90;
+      sd.playerFallY = 20;
+      sd.playerFallAngle = Math.PI / 2;
+      state.playerX = state.playerX + (sd.omonVanX + 50 - state.playerX) * p * 0.1;
+    } else if (t < 400) {
+      sd.omonVanX -= 10;
+      sd.omonX -= 10;
+    }
+    if (t > 450) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.WOLVES) {
+    for (const w of sd.wolves) {
+      if (t < 180) w.x += w.speed;
+      else if (t < 240 && t === 180 && Math.abs(w.x - state.playerX) < 50) {
+        state.shake = 15;
+        for (let i = 0; i < 15; i++) sd.bloodDrops.push({ x: state.playerX, y: state.playerY, vx: (Math.random() - 0.5) * 10, vy: -Math.random() * 8, life: 60, size: 2 + Math.random() * 2 });
+      }
+    }
+    if (t > 240) { sd.playerFallAngle = Math.PI / 2; sd.playerFallY = 20; }
+    if (t > 450) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.CHASE) {
+    for (const car of sd.chaseCars) {
+      if (t < 180) {
+        car.x -= car.speed;
+        if (car.x < state.playerX - 200) car.x = state.playerX - 200;
+      } else if (t === 180) {
+        if (Math.abs(car.x - state.playerX) < 100) {
+          state.shake = 30; playExplosion();
+          for (let i = 0; i < 30; i++) sd.bloodDrops.push({ x: state.playerX, y: state.playerY, vx: (Math.random() - 0.5) * 15, vy: -Math.random() * 10, life: 80, size: 2 + Math.random() * 3 });
+        }
+      }
+    }
+    if (t > 180 && t < 300) {
+      sd.playerFallAngle = Math.min(Math.PI / 2, sd.playerFallAngle + 0.05);
+      sd.playerFallY = Math.min(20, sd.playerFallY + 0.5);
+    }
+    if (t > 300 && t < 450) {
+      for (const car of sd.chaseCars) car.x -= 8;
+    }
+    if (t > 500) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.PIT) {
+    if (t < 60) {
+      state.shake = 5;
+    } else if (t < 120) {
+      sd.pitSize = Math.min(1, (t - 60) / 60);
+      state.shake = 10;
+    } else if (t < 300) {
+      const p = (t - 120) / 180;
+      sd.playerPitFallY = p * 250;
+      sd.playerFallAngle = p * Math.PI / 8;
+      state.playerScale = Math.max(0.05, 1 - p * 0.95);
+    }
+    if (t > 350) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.DOGS) {
+    for (const d of sd.dogs) {
+      if (t < 180) d.x += d.speed;
+      else if (t === 180 && Math.abs(d.x - state.playerX) < 40) {
+        state.shake = 15;
+        for (let i = 0; i < 12; i++) sd.bloodDrops.push({ x: state.playerX, y: state.playerY, vx: (Math.random() - 0.5) * 10, vy: -Math.random() * 8, life: 60, size: 2 + Math.random() * 2 });
+      }
+    }
+    if (t > 200) { sd.playerFallAngle = Math.PI / 2; sd.playerFallY = 20; }
+    if (t > 450) state.sceneEnded = true;
+  }
+  
+  else if (state.currentScene === SCENES.LIGHTNING) {
+    if (t < 90) sd.lightningAlpha = t / 90;
+    else if (t < 120) {
+      if (t === 90) {
+        playThunder(); state.shake = 30; sd.lightningStrike = true; sd.lightningX = state.playerX;
+        for (let i = 0; i < 30; i++) sd.bloodDrops.push({ x: state.playerX, y: state.playerY, vx: (Math.random() - 0.5) * 15, vy: -Math.random() * 10, life: 80, size: 2 + Math.random() * 3 });
+      }
+    } else {
+      sd.lightningStrike = false;
+      sd.playerFallAngle = Math.PI / 2;
+      sd.playerFallY = 20;
+    }
+    if (t > 400) state.sceneEnded = true;
+  }
+}
+
+function drawScene() {
+  const sd = state.sceneData, t = state.sceneTimer;
+  
+  if (state.currentScene === SCENES.KILLER) {
+    drawCar(state.carX, 330, sd.killerDoorOpen);
+    if (t > 90 && t < 540) {
+      const hasGun = t < 360, hasShovel = t >= 360 && t < 480;
+      let armAngle = 0;
+      if (t >= 210 && t < 270) armAngle = -Math.PI / 3;
+      else if (t >= 270 && t < 300) armAngle = -Math.PI / 4;
+      else if (t >= 360 && t < 480) armAngle = Math.sin(sd.buryPhase * 0.3) * 0.8 - 0.3;
+      drawKiller(sd.killerX, sd.killerY, hasGun, hasShovel, armAngle);
+    }
+    if (t < 300) drawPlayer(state.playerX, state.playerY, 1, false, 0, 0);
+    else if (t < 370) drawPlayer(state.playerX, state.playerY, 1, true, sd.playerFallAngle, sd.playerFallY);
+    for (const b of sd.bloodDrops) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${Math.min(1, b.life / 40)})`;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill();
+    }
+    if (t >= 330) {
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 35, 38, 9, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    if (t >= 360) {
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 30, 35 * sd.snowMound, 18 * sd.snowMound, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 25, 28 * sd.snowMound, 14 * sd.snowMound, 0, 0, Math.PI * 2); ctx.fill();
+      if (sd.snowMound > 0.7) {
+        ctx.fillStyle = '#3f2817';
+        ctx.fillRect(state.playerX - 2, state.playerY - 10, 4, 28 * sd.snowMound);
+        ctx.fillRect(state.playerX - 9, state.playerY - 2, 18, 4);
+      }
+    }
+    for (const s of sd.snowParticles) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, s.life / 20)})`;
+      ctx.fillRect(s.x, s.y, s.size, s.size);
+    }
+  }
+  
+  else if (state.currentScene === SCENES.SHAHED) {
+    if (t < 180) {
+      drawPlayer(state.playerX, state.playerY, 1, false, 0, 0, true);
+      ctx.save();
+      ctx.translate(sd.shahedX, sd.shahedY);
+      ctx.rotate(sd.shahedAngle + Math.PI);
+      const grad = ctx.createLinearGradient(-40, 0, 40, 0);
+      grad.addColorStop(0, '#1f2937');
+      grad.addColorStop(0.5, '#4b5563');
+      grad.addColorStop(1, '#1f2937');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(-40, 0); ctx.lineTo(-30, -6); ctx.lineTo(30, -6); ctx.lineTo(40, 0);
+      ctx.lineTo(30, 6); ctx.lineTo(-30, 6); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.beginPath();
+      ctx.moveTo(-40, 0); ctx.lineTo(-50, -4); ctx.lineTo(-55, 0); ctx.lineTo(-50, 4);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#374151';
+      ctx.beginPath(); ctx.moveTo(-5, -6); ctx.lineTo(-25, -25); ctx.lineTo(10, -6); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(-5, 6); ctx.lineTo(-25, 25); ctx.lineTo(10, 6); ctx.closePath(); ctx.fill();
+      const flameSize = 15 + Math.random() * 8;
+      const flameGrad = ctx.createRadialGradient(45, 0, 0, 45, 0, flameSize);
+      flameGrad.addColorStop(0, '#fff');
+      flameGrad.addColorStop(0.3, '#fbbf24');
+      flameGrad.addColorStop(0.7, '#dc2626');
+      flameGrad.addColorStop(1, 'rgba(220, 38, 38, 0)');
+      ctx.fillStyle = flameGrad;
+      ctx.beginPath(); ctx.arc(45, 0, flameSize, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 6px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('ШАХЕД', 0, -2);
+      ctx.restore();
+      ctx.fillStyle = `rgba(239, 68, 68, ${Math.abs(Math.sin(t / 10))})`;
+      ctx.font = 'bold 24px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('🚨 ВОЗДУШНАЯ ТРЕВОГА! 🚨', W/2, 80);
+    }
+    else if (t < 500) {
+      const explosionProgress = Math.min(1, (t - 180) / 100);
+      const explosionSize = explosionProgress * Math.max(W, H);
+      const expGrad = ctx.createRadialGradient(state.playerX, state.playerY, 0, state.playerX, state.playerY, explosionSize);
+      expGrad.addColorStop(0, `rgba(255, 255, 200, ${1 - explosionProgress * 0.5})`);
+      expGrad.addColorStop(0.3, `rgba(255, 150, 0, ${1 - explosionProgress * 0.5})`);
+      expGrad.addColorStop(0.6, `rgba(220, 38, 38, ${0.8 - explosionProgress * 0.5})`);
+      expGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = expGrad;
+      ctx.fillRect(0, 0, W, H);
+      for (const p of sd.fireParticles) {
+        const alpha = p.life / p.maxLife;
+        if (p.type === 'fire') {
+          const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size);
+          g.addColorStop(0, `rgba(255, 255, 200, ${alpha})`);
+          g.addColorStop(0.4, `rgba(255, 150, 0, ${alpha * 0.8})`);
+          g.addColorStop(1, `rgba(220, 38, 38, 0)`);
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+        } else if (p.type === 'smoke') {
+          ctx.fillStyle = `rgba(40, 40, 40, ${alpha * 0.6})`;
+          ctx.beginPath(); ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2); ctx.fill();
+        } else if (p.type === 'spark') {
+          ctx.fillStyle = `rgba(255, 240, 150, ${alpha})`;
+          ctx.fillRect(p.x, p.y, p.size, p.size);
+        }
+      }
+      if (t > 250) {
+        for (const a of sd.ashParticles) {
+          const shade = 30 + a.shade * 50;
+          ctx.fillStyle = `rgb(${shade}, ${shade}, ${shade})`;
+          ctx.beginPath(); ctx.arc(a.x, a.y, a.size, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = 'rgba(20, 20, 20, 0.8)';
+        ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 25, 60, 20, 0, 0, Math.PI * 2); ctx.fill();
+        for (let i = 0; i < 8; i++) {
+          const glow = Math.sin(t * 0.2 + i) * 0.5 + 0.5;
+          ctx.fillStyle = `rgba(255, ${100 + glow * 100}, 0, ${glow})`;
+          ctx.beginPath();
+          ctx.arc(state.playerX + (Math.random() - 0.5) * 50, state.playerY + 20 + (Math.random() - 0.5) * 15, 2 + Math.random() * 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+  
+  else if (state.currentScene === SCENES.MANIAC_CAR) {
+    drawCar(sd.carX, 330, 0, '#7f1d1d');
+    if (t < 300) {
+      ctx.fillStyle = '#d4a574';
+      ctx.beginPath(); ctx.arc(sd.carX + 40, 320, 8, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#000'; ctx.fillRect(sd.carX + 36, 314, 8, 3);
+    }
+    if (t < 60) drawPlayer(state.playerX, state.playerY, 1, false, 0, 0);
+    else if (t < 300) {
+      drawPlayer(state.playerX, state.playerY, 1, true, sd.playerFallAngle, sd.playerFallY);
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 35, 40, 10, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const b of sd.bloodDrops) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${Math.min(1, b.life / 40)})`;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  
+  else if (state.currentScene === SCENES.OMON) {
+    if (t < 400) {
+      ctx.save();
+      ctx.translate(sd.omonX, 290);
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(-15, -10, 30, 32);
+      ctx.fillStyle = '#1f2937';
+      ctx.fillRect(-13, -5, 26, 20);
+      ctx.fillStyle = '#1f2937';
+      ctx.beginPath(); ctx.arc(0, -20, 12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(100, 200, 255, 0.6)';
+      ctx.fillRect(-9, -22, 18, 8);
+      ctx.fillStyle = '#0a0a0a';
+      ctx.fillRect(-10, 20, 8, 25); ctx.fillRect(2, 20, 8, 25);
+      ctx.fillStyle = '#1f2937';
+      ctx.fillRect(15, -5, 4, 30);
+      ctx.restore();
+    }
+    if (t < 450) {
+      ctx.save();
+      ctx.translate(sd.omonVanX, 330);
+      ctx.fillStyle = '#1e3a8a';
+      ctx.fillRect(0, 0, 120, 40);
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 10px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('ПОЛИЦИЯ', 60, 25);
+      ctx.fillStyle = '#000';
+      ctx.beginPath(); ctx.arc(25, 42, 8, 0, Math.PI * 2); ctx.arc(95, 42, 8, 0, Math.PI * 2); ctx.fill();
+      if (t > 90) {
+        ctx.fillStyle = Math.sin(t * 0.3) > 0 ? '#3b82f6' : '#dc2626';
+        ctx.fillRect(55, -5, 10, 5);
+      }
+      ctx.restore();
+    }
+    drawPlayer(state.playerX, state.playerY, 1, t > 90, sd.playerFallAngle, sd.playerFallY);
+  }
+  
+  else if (state.currentScene === SCENES.WOLVES) {
+    drawPlayer(state.playerX, state.playerY, 1, t > 240, sd.playerFallAngle, sd.playerFallY);
+    for (const w of sd.wolves) {
+      ctx.save(); ctx.translate(w.x, w.y);
+      ctx.fillStyle = '#374151';
+      ctx.fillRect(-20, 0, 40, 15);
+      ctx.fillRect(15, -8, 15, 15);
+      ctx.beginPath();
+      ctx.moveTo(18, -8); ctx.lineTo(22, -15); ctx.lineTo(25, -8);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(22, -4, 2, 2); ctx.fillRect(26, -4, 2, 2);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(28, 2, 2, 3);
+      const legSwing = Math.sin(t * 0.3) * 3;
+      ctx.fillStyle = '#374151';
+      ctx.fillRect(-15, 15, 4, 10 + legSwing);
+      ctx.fillRect(-5, 15, 4, 10 - legSwing);
+      ctx.fillRect(5, 15, 4, 10 + legSwing);
+      ctx.fillRect(15, 15, 4, 10 - legSwing);
+      ctx.restore();
+    }
+    if (t > 240) {
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 35, 40, 10, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const b of sd.bloodDrops) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${Math.min(1, b.life / 40)})`;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  
+  else if (state.currentScene === SCENES.CHASE) {
+    for (const car of sd.chaseCars) drawCar(car.x, car.y, 0, car.color);
+    drawPlayer(state.playerX, state.playerY, 1, t > 180, sd.playerFallAngle, sd.playerFallY);
+    if (t > 180) {
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 35, 40, 10, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const b of sd.bloodDrops) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${Math.min(1, b.life / 40)})`;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill();
+    }
+    if (t < 180) {
+      ctx.fillStyle = `rgba(239, 68, 68, ${Math.abs(Math.sin(t / 10))})`;
+      ctx.font = 'bold 28px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('🚨 ПОГОНЯ! 🚨', W/2, 80);
+    }
+  }
+  
+  else if (state.currentScene === SCENES.PIT) {
+    if (sd.pitSize > 0) {
+      ctx.fillStyle = '#1a1a1a';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 40, 80 * sd.pitSize, 40 * sd.pitSize, 0, 0, Math.PI * 2); ctx.fill();
+      const pitGrad = ctx.createRadialGradient(state.playerX, state.playerY + 40, 0, state.playerX, state.playerY + 40, 80 * sd.pitSize);
+      pitGrad.addColorStop(0, '#000');
+      pitGrad.addColorStop(1, '#1a1a1a');
+      ctx.fillStyle = pitGrad;
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 40, 70 * sd.pitSize, 35 * sd.pitSize, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#4b5563';
+      for (let i = 0; i < 8; i++) {
+        const angle = (i / 8) * Math.PI * 2;
+        const rx = state.playerX + Math.cos(angle) * 75 * sd.pitSize;
+        const ry = state.playerY + 40 + Math.sin(angle) * 38 * sd.pitSize;
+        ctx.beginPath(); ctx.arc(rx, ry, 4, 0, Math.PI * 2); ctx.fill();
+      }
+    }
+    if (state.playerScale > 0.05) {
+      const screaming = t > 120 && t < 300;
+      const waving = t > 120 && t < 280;
+      drawPlayer(state.playerX, state.playerY + sd.playerPitFallY, state.playerScale, false, sd.playerFallAngle, 0, screaming, waving);
+    }
+    if (t > 120 && t < 300) {
+      ctx.fillStyle = '#fff';
+      ctx.font = 'bold 28px Arial'; ctx.textAlign = 'center';
+      const screamText = t < 180 ? 'ААААААА!' : (t < 240 ? 'ААААА!' : 'АААА!');
+      ctx.fillText(screamText, state.playerX + 40, state.playerY - 40);
+    }
+  }
+  
+  else if (state.currentScene === SCENES.DOGS) {
+    drawPlayer(state.playerX, state.playerY, 1, t > 200, sd.playerFallAngle, sd.playerFallY);
+    for (const d of sd.dogs) {
+      ctx.save(); ctx.translate(d.x, d.y);
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-15, 0, 30, 12);
+      ctx.fillRect(10, -6, 12, 12);
+      ctx.beginPath();
+      ctx.moveTo(13, -6); ctx.lineTo(16, -12); ctx.lineTo(19, -6);
+      ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(16, -3, 2, 2);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(20, 1, 2, 3);
+      const legSwing = Math.sin(t * 0.4) * 3;
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-12, 12, 3, 8 + legSwing);
+      ctx.fillRect(-4, 12, 3, 8 - legSwing);
+      ctx.fillRect(4, 12, 3, 8 + legSwing);
+      ctx.fillRect(12, 12, 3, 8 - legSwing);
+      ctx.restore();
+    }
+    if (t > 200) {
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 35, 40, 10, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const b of sd.bloodDrops) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${Math.min(1, b.life / 40)})`;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  
+  else if (state.currentScene === SCENES.LIGHTNING) {
+    if (sd.lightningAlpha > 0) {
+      ctx.fillStyle = `rgba(0, 0, 30, ${sd.lightningAlpha * 0.5})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    drawPlayer(state.playerX, state.playerY, 1, t > 120, sd.playerFallAngle, sd.playerFallY);
+    if (sd.lightningStrike) {
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 4;
+      ctx.beginPath();
+      let x = sd.lightningX, y = 0;
+      ctx.moveTo(x, y);
+      while (y < state.playerY) { x += (Math.random() - 0.5) * 40; y += 20; ctx.lineTo(x, y); }
+      ctx.stroke();
+      ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = `rgba(255, 255, 255, ${Math.max(0, 0.5 - (t - 90) / 30)})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+    if (t > 120) {
+      ctx.fillStyle = '#7f1d1d';
+      ctx.beginPath(); ctx.ellipse(state.playerX, state.playerY + 35, 30, 8, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    for (const b of sd.bloodDrops) {
+      ctx.fillStyle = `rgba(185, 28, 28, ${Math.min(1, b.life / 40)})`;
+      ctx.beginPath(); ctx.arc(b.x, b.y, b.size, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  
+  else if (state.currentScene === SCENES.RARE) {
+    drawRareScene();
+  }
+}
+
+const sceneFinals = {
+  [SCENES.KILLER]: { title: '💀 ЗАКОПАН 💀', sub: 'Мужик в чёрном не оставил шансов...', color: '#7f1d1d' },
+  [SCENES.SHAHED]: { title: '💥 СГОРЕЛ 💥', sub: 'От школьника остался только порох...', color: '#dc2626' },
+  [SCENES.MANIAC_CAR]: { title: '🚗 ПЕРЕЕХАН 🚗', sub: 'Маньяк на тачке не тормозит...', color: '#7f1d1d' },
+  [SCENES.OMON]: { title: '👮 ЗАДЕРЖАН 👮', sub: 'ОМОН увёз его в неизвестном направлении...', color: '#1e3a8a' },
+  [SCENES.WOLVES]: { title: '🐺 СЪЕДЕН 🐺', sub: 'Стая волков была голодна...', color: '#374151' },
+  [SCENES.CHASE]: { title: '🏎️ РАЗДАВЛЕН 🏎️', sub: 'Погоня закончилась трагедией...', color: '#7f1d1d' },
+  [SCENES.PIT]: { title: '🕳️ ПРОПАЛ 🕳️', sub: 'Упал в яму. Навсегда.', color: '#3f2817' },
+  [SCENES.DOGS]: { title: '🐕 ЗАГРЫЗЕН 🐕', sub: 'Свора бездомных собак...', color: '#78350f' },
+  [SCENES.LIGHTNING]: { title: '⚡ РАЗРЯЖЁН ⚡', sub: 'Небо выбрало его...', color: '#fbbf24' }
+};
+
+function drawFinalScreen() {
+  if (state.currentScene === SCENES.RARE) return;
+  const info = sceneFinals[state.currentScene];
+  if (!info) return;
+  ctx.fillStyle = 'rgba(0,0,0,0.9)';
+  ctx.fillRect(W/2 - 250, 100, 500, 180);
+  ctx.strokeStyle = info.color; ctx.lineWidth = 4;
+  ctx.strokeRect(W/2 - 250, 100, 500, 180);
+  ctx.fillStyle = info.color;
+  ctx.font = 'bold 40px Arial'; ctx.textAlign = 'center';
+  ctx.fillText(info.title, W/2, 155);
+  ctx.fillStyle = '#fff'; ctx.font = '16px Arial';
+  ctx.fillText(`Прогресс: ${Math.round(((state.playerX - START_X) / (BASE_FINISH - START_X)) * 100)}% | Тапов: ${state.taps}`, W/2, 190);
+  ctx.fillStyle = '#fbbf24'; ctx.font = 'italic 15px Arial';
+  ctx.fillText(info.sub, W/2, 220);
+  ctx.fillStyle = '#94a3b8'; ctx.font = '12px Arial';
+  ctx.fillText(`Сюжет: ${state.currentScene + 1}/10`, W/2, 250);
+}
+
+function drawStartScreen() {
+  drawBackground();
+  drawBus(BASE_FINISH - 40, 245, 0);
+  drawPlayer(START_X, 290, 1, false, 0, 0);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 48px Arial'; ctx.textAlign = 'center';
+  ctx.fillText('🚌 УСПЕЙ НА АВТОБУС', W/2, 130);
+  ctx.fillStyle = '#fff'; ctx.font = '18px Arial';
+  ctx.fillText('Тапай ЛКМ как можно быстрее!', W/2, 180);
+  ctx.fillStyle = '#cbd5e1'; ctx.font = '15px Arial';
+  ctx.fillText(`У тебя ${BASE_TIME} секунд. Нужно ~${REQUIRED_TPS} тапов/сек`, W/2, 210);
+  ctx.fillText('💧 Избегай луж — они замедляют', W/2, 235);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillText('Если не успеешь — будет ОЧЕНЬ интересно...', W/2, 260);
+  const blink = Math.sin(performance.now() / 300) > 0;
+  if (blink) {
+    ctx.fillStyle = '#fbbf24'; ctx.font = 'bold 22px Arial';
+    ctx.fillText('▶ НАЖМИ ЧТОБЫ НАЧАТЬ ◀', W/2, 320);
+  }
+  if (record > 0) {
+    ctx.fillStyle = '#94a3b8'; ctx.font = '14px Arial';
+    ctx.fillText(`Твой рекорд: ${record}%`, W/2, 360);
+  }
+}
+
+function loop() {
+  const now = performance.now();
+  if (!gameStarted) { drawStartScreen(); requestAnimationFrame(loop); return; }
+  const elapsed = (now - state.startTime) / 1000;
+  state.tapTimes = state.tapTimes.filter(t => now - t < 1000);
+  const tps = state.tapTimes.length;
+  if (state.running) bgOffset += state.speed * 0.5;
+  
+  if (state.running && !state.won && !state.lost) {
+    let speedMult = 1;
+    if (state.inPuddle > 0) { state.inPuddle--; speedMult *= 0.4; }
+    state.speed *= SPEED_DECAY;
+    if (state.speed < 0.05) state.speed = 0;
+    state.playerX += state.speed * speedMult;
+    state.legPhase += state.speed * 0.35;
+    if (Math.random() < PUDDLE_SPAWN_CHANCE && state.puddles.length < 4) {
+      const px = state.playerX + 100 + Math.random() * 150;
+      if (px < BASE_FINISH - 60) state.puddles.push({ x: px, y: 335 + Math.random() * 10, w: 25 + Math.random() * 15, h: 6 + Math.random() * 3 });
+    }
+    for (const p of state.puddles) {
+      if (Math.abs(state.playerX - p.x) < p.w && Math.abs(state.playerY + 35 - p.y) < 10) {
+        if (state.inPuddle <= 0) state.inPuddle = PUDDLE_SLOW_TIME;
+      }
+    }
+    state.particles = state.particles.filter(pt => { pt.x += pt.vx; pt.y += pt.vy; pt.vy += 0.2; pt.life--; return pt.life > 0; });
+    state.footprints = state.footprints.filter(fp => { fp.life--; return fp.life > 0; });
+    if (state.tapFlash > 0) state.tapFlash--;
+    if (state.playerX >= BASE_FINISH - 30) { state.won = true; state.running = false; state.boardTimer = 0; playWin(); }
+    if (elapsed >= BASE_TIME && state.playerX < BASE_FINISH - 30) {
+      state.lost = true; state.running = false; state.carArrived = true;
+      initScene(chooseScene());
+    }
+    elTime.textContent = Math.max(0, BASE_TIME - elapsed).toFixed(1);
+    elTaps.textContent = state.taps;
+    elSpeed.textContent = tps;
+    elSpeed.style.color = tps >= REQUIRED_TPS ? '#22c55e' : (tps >= REQUIRED_TPS - 2 ? '#fbbf24' : '#ef4444');
+    const progressPct = Math.round(((state.playerX - START_X) / (BASE_FINISH - START_X)) * 100);
+    if (progressPct > record) { record = progressPct; localStorage.setItem('busRecord7', record); elRecord.textContent = record; }
+  }
+  
+  if (state.won) {
+    state.boardTimer++;
+    state.busDoorOpen = Math.min(1, state.boardTimer / 30);
+    if (state.boardTimer > 40) {
+      state.playerX += (BASE_FINISH - state.playerX) * 0.1;
+      state.playerScale = Math.max(0.3, state.playerScale - 0.01);
+      if (state.boardTimer > 100) state.playerInBus = true;
+    }
+  }
+  
+  if (state.lost) {
+    updateScene();
+    const sd = state.sceneData;
+    sd.bloodDrops = (sd.bloodDrops || []).filter(b => { b.x += b.vx; b.y += b.vy; b.vy += 0.3; b.vx *= 0.98; b.life--; return b.life > 0; });
+    sd.snowParticles = (sd.snowParticles || []).filter(s => { s.x += s.vx; s.y += s.vy; s.vy += 0.2; s.life--; return s.life > 0; });
+    if (state.shake > 0) state.shake--;
+  }
+  
+  ctx.save();
+  if (state.shake > 0) ctx.translate((Math.random() - 0.5) * state.shake, (Math.random() - 0.5) * state.shake);
+  drawBackground();
+  for (const fp of state.footprints) {
+    ctx.fillStyle = `rgba(148, 163, 184, ${fp.alpha * (fp.life / 180)})`;
+    ctx.beginPath(); ctx.ellipse(fp.x, fp.y, 4, 2, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  for (const p of state.puddles) drawPuddle(p);
+  if (state.currentScene !== SCENES.RARE || !state.rareState || state.rareState.phase === 0) {
+    drawBus(BASE_FINISH - 40, 245, state.busDoorOpen);
+  }
+  if (!state.lost && !state.playerInBus) drawPlayer(state.playerX, state.playerY, state.playerScale, false, 0, 0);
+  for (const pt of state.particles) {
+    ctx.fillStyle = `rgba(255, 255, 255, ${Math.min(1, pt.life / 20)})`;
+    ctx.fillRect(pt.x, pt.y, pt.size, pt.size);
+  }
+  if (state.lost) drawScene();
+  if (state.tapFlash > 0) {
+    ctx.fillStyle = `rgba(251, 191, 36, ${state.tapFlash / 20})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+  if (state.running) {
+    const progress = (state.playerX - START_X) / (BASE_FINISH - START_X);
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(10, 10, 220, 18);
+    ctx.fillStyle = '#fbbf24'; ctx.fillRect(12, 12, 216 * progress, 14);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 1; ctx.strokeRect(10, 10, 220, 18);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 11px Arial'; ctx.textAlign = 'left';
+    ctx.fillText(`🏁 ${Math.round(progress * 100)}%`, 15, 24);
+    ctx.fillStyle = tps >= REQUIRED_TPS ? '#22c55e' : (tps >= REQUIRED_TPS - 2 ? '#fbbf24' : '#ef4444');
+    ctx.font = 'bold 14px Arial';
+    ctx.fillText(`⚡ ${tps} тапов/с`, 10, 50);
+    if (state.inPuddle > 0) {
+      ctx.fillStyle = '#3b82f6'; ctx.font = 'bold 20px Arial'; ctx.textAlign = 'center';
+      ctx.fillText('💧 В ЛУЖЕ!', state.playerX, state.playerY - 50);
+    }
+  }
+  if (state.won && state.boardTimer > 120) {
+    ctx.fillStyle = 'rgba(0,0,0,0.85)'; ctx.fillRect(W/2 - 220, 100, 440, 160);
+    ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 3; ctx.strokeRect(W/2 - 220, 100, 440, 160);
+    ctx.fillStyle = '#22c55e'; ctx.font = 'bold 40px Arial'; ctx.textAlign = 'center';
+    ctx.fillText('🎉 УСПЕЛ! 🎉', W/2, 155);
+    ctx.fillStyle = '#fff'; ctx.font = '16px Arial';
+    ctx.fillText(`Тапов: ${state.taps} | Среднее: ${(state.taps / BASE_TIME).toFixed(1)}/с`, W/2, 190);
+    ctx.fillStyle = '#fbbf24'; ctx.font = 'italic 15px Arial';
+    ctx.fillText('Школьник сел в автобус.', W/2, 220);
+    btnRestart.style.display = 'block';
+  }
+  if (state.lost && state.sceneEnded) {
+    drawFinalScreen();
+    btnRestart.style.display = 'block';
+  }
+  ctx.restore();
+  requestAnimationFrame(loop);
+}
+
+resetGame();
+loop();
+</script>
+
+</body>
+</html>
